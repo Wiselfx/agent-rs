@@ -1,4 +1,6 @@
-//! ANSI styling for the interactive terminal, mirroring the Python port's Rich output.
+//! ANSI styling for the interactive terminal, using fx's dark theme palette
+//! (`src/core/shared/theme.zig`, `fx_dark`): 256-color slots, mostly shades of
+//! gray, with color only where fx uses it.
 
 use std::{fmt::Display, io::IsTerminal, sync::OnceLock};
 
@@ -23,34 +25,37 @@ pub fn bold(text: impl Display) -> String {
     paint(text, "1")
 }
 pub fn dim(text: impl Display) -> String {
-    paint(text, "2")
+    paint(text, "38;5;245")
 }
 pub fn italic(text: impl Display) -> String {
     paint(text, "3")
 }
 pub fn dim_italic(text: impl Display) -> String {
-    paint(text, "2;3")
+    paint(text, "3;38;5;245")
+}
+pub fn marker(text: impl Display) -> String {
+    paint(text, "38;5;255")
 }
 pub fn red(text: impl Display) -> String {
-    paint(text, "31")
+    paint(text, "38;5;252")
 }
 pub fn green(text: impl Display) -> String {
-    paint(text, "32")
+    paint(text, "38;5;252")
 }
 pub fn yellow(text: impl Display) -> String {
-    paint(text, "33")
+    paint(text, "38;5;252")
 }
 pub fn cyan(text: impl Display) -> String {
-    paint(text, "36")
+    paint(text, "38;5;252")
 }
 pub fn bold_red(text: impl Display) -> String {
-    paint(text, "1;31")
+    paint(text, "1;38;5;252")
 }
 pub fn bold_green(text: impl Display) -> String {
-    paint(text, "1;32")
+    paint(text, "1;38;5;255")
 }
 pub fn bold_yellow(text: impl Display) -> String {
-    paint(text, "1;33")
+    paint(text, "1;38;5;255")
 }
 
 /// Terminal width in columns, following the Python port's fallback for redirected output.
@@ -62,7 +67,7 @@ pub fn width() -> usize {
 }
 
 pub fn rule() -> String {
-    dim("─".repeat(width()))
+    paint("─".repeat(width()), "38;5;240")
 }
 
 /// Whether progress lines can repaint in place on a terminal.

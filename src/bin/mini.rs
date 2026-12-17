@@ -242,12 +242,14 @@ fn execute(args: Args) -> Result<()> {
             if agent.interactive && std::io::stdin().is_terminal() && messages.is_none() {
                 agent.preflight()?;
             }
-            println!("{}", style::bold_yellow("What do you want to do?"));
-            let task = agent
-                .ui
-                .read_multiline("Enter your task. Finish with a single '.' on its own line.")?;
-            println!("{}", style::bold_green("Got that, thanks!"));
-            task
+            if std::io::stdin().is_terminal() {
+                println!(
+                    "{} {} · Run /help for commands\n",
+                    style::bold("mini"),
+                    style::dim(format!("v{}", env!("CARGO_PKG_VERSION")))
+                );
+            }
+            agent.ui.read_line("❯ ")?
         }
     };
     if agent.output_path().is_none() {

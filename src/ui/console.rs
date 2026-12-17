@@ -1,13 +1,10 @@
 use super::prompt::LineEditor;
+use super::transcript::{Transcript, shorten};
 use super::{Footer, MessageView, PickerRow, Spinner, Tone, Ui};
-use crate::{
-    Json, Result,
-    content::{get_content_string, message_extra, message_role},
-    style,
-};
-use serde_json::Value;
+use crate::{Json, Result, style};
 
-/// Terminal front end: ANSI output plus a line editor with history.
+/// Terminal front end: the fx-style append-only transcript plus a line editor
+/// with history.
 pub struct Console {
     editor: LineEditor,
     last_footer: Option<(Vec<String>, usize)>,
@@ -34,48 +31,8 @@ impl Ui for Console {
     }
 
     fn messages(&mut self, messages: &[Json], view: &MessageView) {
-        for message in messages {
-            let role = message_role(message);
-            let content = get_content_string(message);
-            match role {
-                "tool" => {
-                    if view.show_observations {
-                        print!("\n{}:\n", style::bold_green("Tool"));
-                        if !content.trim().is_empty() {
-                            println!("{content}");
-                        }
-                    } else {
-                        observation(message, view.preview_lines);
-                    }
-                }
-                "assistant" => {
-                    print!("\n{}:\n", style::bold_red("mini-swe-agent"));
-                    let reasoning = message_reasoning(message);
-                    if !reasoning.is_empty() {
-                        println!("{}", style::dim_italic(reasoning));
-                    }
-                    if !view.show_observations {
-                        // Reply text, then an explicit "tool + command" line instead of the raw block
-                        let text = message_text(message);
-                        if !text.is_empty() {
-                            println!("{text}");
-                        }
-                        if view.show_tool_calls {
-                            tool_calls(message);
-                        }
-                        continue;
-                    }
-                    if !content.trim().is_empty() {
-                        println!("{content}");
-                    }
-                }
-                _ => {
-                    print!("\n{}:\n", style::bold_green(capitalize(role)));
-                    if !content.trim().is_empty() {
-                        println!("{content}");
-                    }
-                }
-            }
+        for line in Transcript::new(style::width()).render(messages, view) {
+            println!("{line}");
         }
     }
 
@@ -215,114 +172,6 @@ impl Tone {
     }
 }
 
-/// The reply text alone, without tool calls folded in (unlike `get_content_string`).
-fn message_text(message: &Json) -> String {
-    match message.get("content") {
-        Some(Value::String(text)) => text.trim().to_owned(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter(|item| {
-                item.get("type")
-                    .and_then(Value::as_str)
-                    .is_none_or(|kind| kind == "text")
-            })
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
-            .trim()
-            .to_owned(),
-        _ => String::new(),
-    }
-}
-
-/// The model's thinking, from whichever field the provider used.
-fn message_reasoning(message: &Json) -> String {
-    for key in ["reasoning_content", "reasoning", "thinking"] {
-        let text = match message.get(key) {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| {
-                    item.get("thinking")
-                        .or_else(|| item.get("text"))
-                        .and_then(Value::as_str)
-                })
-                .collect::<String>(),
-            Some(Value::Object(object)) => object
-                .get("text")
-                .or_else(|| object.get("content"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            _ => String::new(),
-        };
-        if !text.trim().is_empty() {
-            return text.trim().to_owned();
-        }
-    }
-    String::new()
-}
-
-fn tool_calls(message: &Json) {
-    for action in message
-        .pointer("/extra/actions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let command = action.get("command").and_then(Value::as_str).unwrap_or("");
-        if command.trim().contains('\n') {
-            println!("{} {}", style::cyan("bash"), style::dim("($)"));
-            println!("{}", style::dim(style::indent(command.trim_end(), "  ")));
-        } else {
-            println!("{} {} {command}", style::cyan("bash"), style::dim("($)"));
-        }
-    }
-}
-
-fn observation(message: &Json, preview_lines: usize) {
-    let extra = message_extra(message);
-    match extra.get("returncode").and_then(Value::as_i64) {
-        Some(0) => println!("{}", style::dim("↳ exit 0")),
-        Some(code) if code != -1 => {
-            println!("{}{}", style::dim("↳ "), style::red(format!("exit {code}")))
-        }
-        _ => println!("{}", style::dim("↳ not executed")),
-    }
-    let output = extra
-        .get("raw_output")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| get_content_string(message));
-    if output.trim().is_empty() {
-        return;
-    }
-    let limit = preview_lines.max(1);
-    let width = style::width().saturating_sub(2).clamp(20, 200);
-    let lines = output
-        .trim_matches('\n')
-        .lines()
-        .map(|line| shorten(line, width))
-        .collect::<Vec<_>>();
-    if lines.len() <= 2 * limit {
-        for line in &lines {
-            println!("  {line}");
-        }
-        return;
-    }
-    for line in &lines[..limit] {
-        println!("  {line}");
-    }
-    println!(
-        "{}",
-        style::dim(format!("  … {} lines elided …", lines.len() - 2 * limit))
-    );
-    for line in &lines[lines.len() - limit..] {
-        println!("  {line}");
-    }
-}
-
 /// Break on separators rather than mid-phrase, so a narrow terminal gets extra
 /// footer lines instead of a ragged wrap.
 fn wrap_segments(segments: &[String], width: usize) -> Vec<String> {
@@ -379,28 +228,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// Keep one pathological line (a minified bundle, a huge JSON blob) from filling the screen.
-fn shorten(line: &str, limit: usize) -> String {
-    if line.chars().count() <= limit {
-        return line.to_owned();
-    }
-    let mut short = line
-        .chars()
-        .take(limit.saturating_sub(1))
-        .collect::<String>();
-    short.push('…');
-    short
-}
-
-/// `role.capitalize()`, as the Python port prints it.
-fn capitalize(role: &str) -> String {
-    let mut chars = role.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
 }
 
 pub fn fmt_cost(cost: f64) -> String {

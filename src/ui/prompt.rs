@@ -4,7 +4,7 @@ use crate::{
     run::global_config_dir,
 };
 use rustyline::{
-    Editor, Helper,
+    Cmd, Editor, Helper, KeyEvent, Modifiers,
     completion::{Completer, Pair},
     error::ReadlineError,
     highlight::Highlighter,
@@ -18,13 +18,13 @@ use std::{io::IsTerminal, path::PathBuf};
 /// Slash commands offered on Tab, with the short description shown next to them.
 const COMMANDS: [(&str, &str); 8] = [
     ("/h", "show available commands"),
-    ("/m", "multiline comment"),
     ("/e", "cycle or set the thinking level"),
     ("/model", "pick another model profile"),
     ("/compact", "compact before the next model call"),
     ("/y", "yolo mode: run commands without confirmation"),
     ("/c", "confirmation mode"),
     ("/u", "human mode: type the commands yourself"),
+    ("/v", "toggle full detail"),
 ];
 
 type LineEditorImpl = Editor<SlashCompleter, FileHistory>;
@@ -106,6 +106,9 @@ impl LineEditor {
             match LineEditorImpl::with_history(config, FileHistory::new()) {
                 Ok(mut editor) => {
                     editor.set_helper(Some(SlashCompleter));
+                    // Enter sends; Alt+Enter and Ctrl+J start a new line.
+                    editor.bind_sequence(KeyEvent::new('\r', Modifiers::ALT), Cmd::Newline);
+                    editor.bind_sequence(KeyEvent::new('\n', Modifiers::CTRL), Cmd::Newline);
                     let _ = editor.load_history(&self.history);
                     self.editor = Some(editor);
                 }

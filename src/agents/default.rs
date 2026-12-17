@@ -44,9 +44,8 @@ pub fn agent_defaults(interactive: bool) -> Json {
         defaults.insert("wait_for_user_hint".into(), json!("If you meant to reply to the user, write your message and run `echo WAIT_FOR_USER` as your only command."));
         defaults.insert(
             "show_observations".into(),
-            json!(!crate::run::env_flag("MSWEA_QUIET", false)),
+            json!(crate::run::env_flag("MSWEA_VERBOSE", false)),
         );
-        defaults.insert("observation_preview_lines".into(), json!(4));
     }
     Value::Object(defaults)
 }
@@ -312,7 +311,7 @@ impl DefaultAgent {
 
     pub fn query(&mut self) -> Result<Json> {
         if self.interactive && self.mode() == "human" {
-            let command = self.prompt_and_handle_slash_commands("> ")?;
+            let command = self.prompt_and_handle_slash_commands("❯ ")?;
             if !matches!(command.as_str(), "/y" | "/c") {
                 let message = json!({"role":"user","content":format!("User command: \n```bash\n{command}\n```"),"extra":{"actions":[{"command":command}]}});
                 self.add_messages(vec![message.clone()]);
@@ -641,7 +640,7 @@ impl DefaultAgent {
             Tone::Dim,
             "Enter to confirm, type a comment to reject, or /h to show available commands",
         );
-        let answer = self.prompt_and_handle_slash_commands("> ")?;
+        let answer = self.prompt_and_handle_slash_commands("❯ ")?;
         match answer.trim() {
             "" | "/y" => Ok(()),
             "/u" => Err(MiniError::new(
@@ -673,7 +672,7 @@ impl DefaultAgent {
                 );
             }
             let answer = self
-                .prompt_and_handle_slash_commands("> ")?
+                .prompt_and_handle_slash_commands("❯ ")?
                 .trim()
                 .to_owned();
             if answer == "/u" {
@@ -714,11 +713,6 @@ impl DefaultAgent {
         loop {
             let input = self.ui.read_line(prompt)?;
             match input.as_str() {
-                "/m" => {
-                    return self.ui.read_multiline(
-                        "Enter multiline input. Finish with a single '.' on its own line.",
-                    );
-                }
                 "/h" => {
                     self.help();
                     continue;
@@ -750,6 +744,20 @@ impl DefaultAgent {
                     self.ui
                         .line(Tone::Success, &format!("Switched to {mode} mode."));
                     return Ok(input);
+                }
+                "/v" => {
+                    let verbose = !self.show_observations();
+                    self.config
+                        .insert("show_observations".into(), json!(verbose));
+                    self.ui.line(
+                        Tone::Success,
+                        if verbose {
+                            "Showing full tool calls, results, and thinking."
+                        } else {
+                            "Squashing tool calls, results, and thinking."
+                        },
+                    );
+                    continue;
                 }
                 _ => {}
             }
@@ -836,7 +844,6 @@ impl DefaultAgent {
                 Tone::Plain,
                 "/u to switch to human mode (execute commands issued by the user)".into(),
             ),
-            (Tone::Plain, "/m to enter multiline comment".into()),
             (
                 Tone::Plain,
                 format!(
@@ -851,6 +858,10 @@ impl DefaultAgent {
             (
                 Tone::Plain,
                 "/e <level> to set it directly (e.g. /e low)".into(),
+            ),
+            (
+                Tone::Plain,
+                "/v to toggle full detail (tool calls, results, and thinking) against the squashed view".into(),
             ),
             (
                 Tone::Plain,
@@ -1029,11 +1040,6 @@ impl DefaultAgent {
             show_observations: self.show_observations(),
             // The confirmation prompt lists the commands that are about to run
             show_tool_calls: self.mode() != "confirm",
-            preview_lines: self
-                .config
-                .get("observation_preview_lines")
-                .and_then(Value::as_u64)
-                .unwrap_or(4) as usize,
         }
     }
 

@@ -7,6 +7,7 @@
 pub mod console;
 mod prompt;
 mod spinner;
+mod transcript;
 
 use crate::{Json, Result};
 
@@ -17,7 +18,6 @@ pub use spinner::Spinner;
 pub struct MessageView {
     pub show_observations: bool,
     pub show_tool_calls: bool,
-    pub preview_lines: usize,
 }
 
 /// One row of a numbered picker.
@@ -69,20 +69,6 @@ pub trait Ui {
 
     /// Read one line. Ctrl+C interrupts the turn, Ctrl+D is end of input.
     fn read_line(&mut self, prompt: &str) -> Result<String>;
-
-    /// Read until a single `.` line.
-    fn read_multiline(&mut self, hint: &str) -> Result<String> {
-        self.line(Tone::Dim, hint);
-        let mut lines = Vec::new();
-        loop {
-            let line = self.read_line("")?;
-            if line == "." {
-                break;
-            }
-            lines.push(line);
-        }
-        Ok(lines.join("\n"))
-    }
 
     /// Show numbered rows and return the raw answer, or `None` when it is empty.
     fn picker(&mut self, title: &str, rows: &[PickerRow], prompt: &str) -> Result<Option<String>>;
