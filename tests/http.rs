@@ -31,7 +31,7 @@ fn model(uri: String, style: Style) -> NativeModel {
 #[tokio::test]
 async fn chat_toolcall_request_and_cost() -> Result<()> {
     let server = MockServer::start().await;
-    let body = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo hi\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"cache_read_input_tokens":10}});
+    let body = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo hi\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cache_read_input_tokens":10}});
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&body))
@@ -47,10 +47,38 @@ async fn chat_toolcall_request_and_cost() -> Result<()> {
     let actual = response["extra"]["cost"].as_f64().unwrap();
     assert!((actual - 0.000131).abs() < 1e-12, "actual cost: {actual}");
     assert_eq!(response["extra"]["usage"]["cached_tokens"], json!(10));
+    assert_eq!(
+        response["extra"]["response"]["usage"]["total_tokens"],
+        json!(120)
+    );
     let requests = server.received_requests().await.unwrap();
     let sent: Value = serde_json::from_slice(&requests[0].body)?;
     assert!(sent["messages"][0].get("extra").is_none());
     assert!(sent.get("drop_params").is_none());
+    assert_eq!(sent["tools"][0]["function"]["name"], json!("bash"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn query_text_disables_tools_and_does_not_accept_a_tool_call_as_summary() -> Result<()> {
+    let server = MockServer::start().await;
+    let body = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo no\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let response = tokio::task::spawn_blocking(move || {
+        model(uri, Style::Toolcall).query_text(&[json!({"role":"user","content":"summarize"})])
+    })
+    .await
+    .unwrap()?;
+    assert_eq!(response["content"], json!(""));
+    assert!(response["extra"]["response"].is_object());
+    let requests = server.received_requests().await.unwrap();
+    let sent: Value = serde_json::from_slice(&requests[0].body)?;
+    assert_eq!(sent["tool_choice"], json!("none"));
     assert_eq!(sent["tools"][0]["function"]["name"], json!("bash"));
     Ok(())
 }
@@ -71,13 +99,21 @@ async fn format_error_persists_response_and_cost() -> Result<()> {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.kind, mini_swe_agent::error::ErrorKind::Format);
-    assert_eq!(error.messages[0]["content"], json!("I cannot call a tool"));
-    assert!(error.messages[1]["extra"]["response"].is_object());
-    assert!(error.messages[1]["extra"]["cost"].as_f64().unwrap() > 0.0);
+    assert_eq!(error.messages.len(), 1);
+    assert_eq!(error.messages[0]["role"], json!("user"));
+    assert!(
+        error.messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("No tool calls")
+    );
+    assert!(error.messages[0]["extra"]["response"].is_object());
+    assert!(error.messages[0]["extra"]["cost"].as_f64().unwrap() > 0.0);
     assert_eq!(
-        error.messages[1]["extra"]["interrupt_type"],
+        error.messages[0]["extra"]["interrupt_type"],
         json!("FormatError")
     );
+    assert!(error.messages[0]["extra"].get("has_tool_calls").is_none());
     Ok(())
 }
 

@@ -25,6 +25,8 @@ pub struct DeterministicModel {
     pub style: DeterministicStyle,
     pub config: Map,
     current_index: isize,
+    pub query_text_inputs: Vec<Vec<Json>>,
+    pub query_inputs: Vec<Vec<Json>>,
 }
 
 impl DeterministicModel {
@@ -37,12 +39,16 @@ impl DeterministicModel {
         let defaults = json!({
             "model_name": model_name, "cost_per_call": 1.0,
             "observation_template": "{% if output.exception_info %}<exception>{{output.exception_info}}</exception>\n{% endif %}<returncode>{{output.returncode}}</returncode>\n<output>\n{{output.output}}</output>",
-            "multimodal_regex": ""
+            "multimodal_regex": "",
+            "query_text_output": "Summary of the work so far.",
+            "context_window": 1_000_000
         });
         Self {
             style,
             config: with_defaults(config, defaults),
             current_index: -1,
+            query_text_inputs: Vec::new(),
+            query_inputs: Vec::new(),
         }
     }
 
@@ -60,7 +66,8 @@ impl DeterministicModel {
 }
 
 impl Model for DeterministicModel {
-    fn query(&mut self, _messages: &[Json]) -> Result<Json> {
+    fn query(&mut self, messages: &[Json]) -> Result<Json> {
+        self.query_inputs.push(messages.to_vec());
         loop {
             self.current_index += 1;
             let index = usize::try_from(self.current_index)
@@ -72,6 +79,26 @@ impl Model for DeterministicModel {
                 .and_then(|a| a.get(index))
                 .cloned()
                 .ok_or_else(|| value_error("Deterministic model outputs exhausted"))?;
+            if output
+                .get("_format_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let cost = self
+                    .config
+                    .get("cost_per_call")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+                stats::add(cost)?;
+                return Err(crate::error::MiniError::new(
+                    crate::error::ErrorKind::Format,
+                    json!({
+                        "role":"user",
+                        "content":"No tool calls found in the response.",
+                        "extra":{"interrupt_type":"FormatError","cost":cost,"response":output}
+                    }),
+                ));
+            }
             let actions = output
                 .pointer("/extra/actions")
                 .and_then(Value::as_array)
@@ -103,6 +130,21 @@ impl Model for DeterministicModel {
             stats::add(cost)?;
             return Ok(output);
         }
+    }
+
+    fn query_text(&mut self, messages: &[Json]) -> Result<Json> {
+        self.query_text_inputs.push(messages.to_vec());
+        let cost = self
+            .config
+            .get("cost_per_call")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0);
+        stats::add(cost)?;
+        Ok(json!({
+            "role": "assistant",
+            "content": self.config.get("query_text_output").and_then(Value::as_str).unwrap_or(""),
+            "extra": {"cost": cost}
+        }))
     }
 
     fn format_message(&self, message: Json) -> Json {
@@ -168,6 +210,9 @@ impl Model for DeterministicModel {
     }
     fn serialize(&self) -> Json {
         serialized_model(self.type_name(), &self.config)
+    }
+    fn get_context_window(&self) -> Option<u64> {
+        self.config.get("context_window").and_then(Value::as_u64)
     }
     fn config(&self) -> &Map {
         &self.config

@@ -15,9 +15,6 @@ agent:
     </format_example>
 
     Failure to follow these rules will cause your response to be rejected.
-    {%- if confirm_exit is defined and confirm_exit %}
-    To reply to the user or ask them something, write your message and run `echo WAIT_FOR_USER` as your only command. Their answer comes back to you.
-    {%- endif %}
   instance_template: |
     Please solve this issue: {{task}}
 
@@ -106,10 +103,6 @@ agent:
     ```
   step_limit: 0
   cost_limit: 3.
-  mode: confirm
-  compact_at: 0.87
-  whitelist_actions:
-    - '^\s*echo WAIT_FOR_USER\s*$'
 environment:
   env:
     PAGER: cat
@@ -118,6 +111,7 @@ environment:
     PIP_PROGRESS_BAR: 'off'
     TQDM_DISABLE: '1'
 model:
+  model_class: litellm_textbased
   observation_template: |
     {% if output.exception_info -%}
     <exception>{{output.exception_info}}</exception>

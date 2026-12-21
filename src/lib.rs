@@ -1,13 +1,12 @@
 pub mod agents;
 pub mod config;
 pub mod content;
+pub mod control;
 pub mod environments;
 pub mod error;
 pub mod models;
 pub mod run;
-pub mod style;
 pub mod template;
-pub mod ui;
 pub mod utils;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

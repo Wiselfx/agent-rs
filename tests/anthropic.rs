@@ -3,13 +3,17 @@ use mini_swe_agent::{
     models::{Model, NativeModel, Provider, Style},
 };
 use serde_json::{Value, json};
+use std::sync::Mutex;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
 
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
 #[tokio::test]
 async fn anthropic_native_messages_and_cache_control() -> Result<()> {
+    let _guard = ENV_LOCK.lock().unwrap();
     let server = MockServer::start().await;
     let body = json!({"content":[{"type":"thinking","thinking":"considering"},{"type":"tool_use","id":"tool_1","name":"bash","input":{"command":"echo hi"}}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2}});
     Mock::given(method("POST"))
@@ -64,6 +68,60 @@ async fn anthropic_native_messages_and_cache_control() -> Result<()> {
         sent["messages"][0]["content"][0]["cache_control"]["type"],
         json!("ephemeral")
     );
+    assert_eq!(sent["tools"][0]["name"], json!("bash"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_query_text_uses_object_tool_choice() -> Result<()> {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let server = MockServer::start().await;
+    let body = json!({"content":[{"type":"text","text":"summary"}],"usage":{"input_tokens":10,"output_tokens":5}});
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+        .mount(&server)
+        .await;
+    let old_base = std::env::var_os("ANTHROPIC_BASE_URL");
+    let old_key = std::env::var_os("ANTHROPIC_API_KEY");
+    unsafe {
+        std::env::set_var("ANTHROPIC_BASE_URL", format!("{}/v1", server.uri()));
+        std::env::set_var("ANTHROPIC_API_KEY", "secret");
+    }
+    let result = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut model = NativeModel::new(
+            Provider::LiteLLM,
+            Style::Toolcall,
+            Map::from_iter([
+                ("model_name".into(), json!("anthropic/test")),
+                (
+                    "pricing".into(),
+                    json!({"input":1.0,"output":2.0,"cache_read":0.1}),
+                ),
+            ]),
+            "test.Anthropic",
+        )?;
+        model.query_text(&[json!({"role":"user","content":"summarize"})])
+    })
+    .await
+    .unwrap();
+    unsafe {
+        if let Some(value) = old_base {
+            std::env::set_var("ANTHROPIC_BASE_URL", value);
+        } else {
+            std::env::remove_var("ANTHROPIC_BASE_URL");
+        }
+        if let Some(value) = old_key {
+            std::env::set_var("ANTHROPIC_API_KEY", value);
+        } else {
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
+    }
+    let response = result?;
+    assert_eq!(response["content"], json!("summary"));
+    let requests = server.received_requests().await.unwrap();
+    let sent: Value = serde_json::from_slice(&requests[0].body)?;
+    assert_eq!(sent["tool_choice"], json!({"type":"none"}));
     assert_eq!(sent["tools"][0]["name"], json!("bash"));
     Ok(())
 }

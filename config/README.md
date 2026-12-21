@@ -3,7 +3,7 @@
 The YAML files are retained from the Python release so existing mini-SWE-agent
 configs continue to work.
 
-- `mini.yaml`: default config for `mini` and the interactive agent.
+- `mini.yaml`: default tool-call config.
 - `default.yaml`: default config for the minimal default agent / `hello-world`.
 - `mini_textbased.yaml`: text-action variant.
 

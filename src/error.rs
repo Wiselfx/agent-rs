@@ -6,13 +6,9 @@ use std::fmt;
 pub enum ErrorKind {
     Format,
     Submitted,
-    WaitForUser,
     Limits,
     Time,
-    UserInterruption,
-    UserReply,
-    UserNewTask,
-    UserRejection,
+    Interrupt,
     Other,
 }
 
@@ -21,6 +17,9 @@ pub struct MiniError {
     pub kind: ErrorKind,
     pub messages: Vec<Json>,
     pub source: Option<anyhow::Error>,
+    /// Explicit upstream exception type name (e.g. "ValueError", "KeyError");
+    /// overrides the kind-based name when set.
+    pub name: Option<String>,
 }
 
 impl MiniError {
@@ -29,6 +28,17 @@ impl MiniError {
             kind,
             messages: vec![message],
             source: None,
+            name: None,
+        }
+    }
+
+    /// An uncaught-exception style error with an explicit type name.
+    pub fn typed(name: &str, message: impl fmt::Display) -> Self {
+        Self {
+            kind: ErrorKind::Other,
+            messages: vec![],
+            source: Some(anyhow::anyhow!(message.to_string())),
+            name: Some(name.to_owned()),
         }
     }
 
@@ -37,6 +47,7 @@ impl MiniError {
             kind: ErrorKind::Other,
             messages: vec![],
             source: Some(anyhow::anyhow!(message.to_string())),
+            name: None,
         }
     }
 
@@ -45,6 +56,7 @@ impl MiniError {
             kind: ErrorKind::Other,
             messages: vec![],
             source: Some(source),
+            name: None,
         }
     }
 
@@ -52,6 +64,7 @@ impl MiniError {
         let kind = match status {
             "LimitsExceeded" => ErrorKind::Limits,
             "TimeExceeded" => ErrorKind::Time,
+            "UserInterruption" => ErrorKind::Interrupt,
             _ => ErrorKind::Other,
         };
         Self::new(
@@ -73,17 +86,20 @@ impl MiniError {
         )
     }
 
-    pub fn type_name(&self) -> &'static str {
+    pub fn type_name(&self) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        self.kind_name().to_owned()
+    }
+
+    pub fn kind_name(&self) -> &'static str {
         match self.kind {
             ErrorKind::Format => "FormatError",
             ErrorKind::Submitted => "Submitted",
-            ErrorKind::WaitForUser => "WaitForUser",
             ErrorKind::Limits => "LimitsExceeded",
             ErrorKind::Time => "TimeExceeded",
-            ErrorKind::UserInterruption => "UserInterruption",
-            ErrorKind::UserReply => "UserReply",
-            ErrorKind::UserNewTask => "UserNewTask",
-            ErrorKind::UserRejection => "UserRejection",
+            ErrorKind::Interrupt => "UserInterruption",
             ErrorKind::Other => "Error",
         }
     }
@@ -108,7 +124,9 @@ impl From<anyhow::Error> for MiniError {
 }
 impl From<std::io::Error> for MiniError {
     fn from(value: std::io::Error) -> Self {
-        Self::from_source(value.into())
+        let mut error = Self::from_source(value.into());
+        error.name = Some("OSError".to_owned());
+        error
     }
 }
 impl From<serde_json::Error> for MiniError {
@@ -128,7 +146,9 @@ impl From<reqwest::Error> for MiniError {
 }
 impl From<minijinja::Error> for MiniError {
     fn from(value: minijinja::Error) -> Self {
-        Self::from_source(value.into())
+        let mut error = Self::from_source(value.into());
+        error.name = Some("TemplateError".to_owned());
+        error
     }
 }
 impl From<regex::Error> for MiniError {
@@ -141,7 +161,7 @@ pub fn context(message: &str) -> MiniError {
     MiniError::other(message)
 }
 pub fn value_error(message: impl fmt::Display) -> MiniError {
-    MiniError::other(message)
+    MiniError::typed("ValueError", message)
 }
 pub fn ensure(condition: bool, message: &str) -> Result<()> {
     if condition {

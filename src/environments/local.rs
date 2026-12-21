@@ -1,9 +1,14 @@
 use super::{
     Environment,
     output::{CommandOutput, check_finished},
-    run_command, serialized_environment, string_map, system_template_vars, timeout_value,
+    run_command_with_cancel, serialized_environment, string_map, system_template_vars,
+    timeout_value,
 };
-use crate::{Json, Map, Result, config::with_defaults};
+use crate::{
+    Json, Map, Result,
+    config::with_defaults,
+    control::{CancellationToken, cancellation_error},
+};
 use serde_json::json;
 use std::{collections::HashMap, env, path::PathBuf};
 
@@ -11,12 +16,14 @@ pub const TYPE_NAME: &str = "minisweagent.environments.local.LocalEnvironment";
 
 pub struct LocalEnvironment {
     pub config: Map,
+    cancellation: Option<CancellationToken>,
 }
 
 impl LocalEnvironment {
     pub fn new(config: Map) -> Self {
         Self {
             config: with_defaults(config, json!({"cwd": "", "env": {}, "timeout": 30})),
+            cancellation: None,
         }
     }
 }
@@ -39,23 +46,32 @@ impl Environment for LocalEnvironment {
         let mut vars: HashMap<String, String> = env::vars().collect();
         vars.extend(string_map(&self.config, "env"));
         #[cfg(unix)]
-        let output = run_command(
+        let output = run_command_with_cancel(
             "/bin/sh",
             &["-c".into(), command.into()],
             PathBuf::from(workdir).as_path(),
             &vars,
             timeout_value(&self.config, timeout),
+            self.cancellation.as_ref(),
             true,
         );
         #[cfg(windows)]
-        let output = run_command(
+        let output = run_command_with_cancel(
             &env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
             &["/C".into(), command.into()],
             PathBuf::from(workdir).as_path(),
             &vars,
             timeout_value(&self.config, timeout),
+            self.cancellation.as_ref(),
             false,
         );
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(cancellation_error());
+        }
         check_finished(&output)?;
         Ok(output)
     }
@@ -76,6 +92,9 @@ impl Environment for LocalEnvironment {
     }
     fn config_mut(&mut self) -> &mut Map {
         &mut self.config
+    }
+    fn set_cancellation_token(&mut self, token: CancellationToken) {
+        self.cancellation = Some(token);
     }
 }
 

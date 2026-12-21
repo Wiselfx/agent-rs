@@ -92,7 +92,7 @@ pub fn parse_toolcall_actions(
             )?;
             return Err(MiniError::new(
                 ErrorKind::Format,
-                json!({"role":"user","content":content,"extra":{"interrupt_type":"FormatError","has_tool_calls":true}}),
+                json!({"role":"user","content":content,"extra":{"interrupt_type":"FormatError"}}),
             ));
         }
         actions.push(json!({"command": args["command"], "tool_call_id": call.get("id")}));
@@ -106,10 +106,12 @@ pub fn parse_regex_actions(
     format_error_template: &str,
     finish_reason: Option<&Value>,
 ) -> Result<Vec<Json>> {
-    let re = regex::Regex::new(action_regex)?;
+    let re = regex::RegexBuilder::new(action_regex)
+        .dot_matches_new_line(true)
+        .build()?;
     let actions: Vec<Json> = re
         .captures_iter(content)
-        .filter_map(|c| c.get(1).map(|m| json!({"command":m.as_str().trim()})))
+        .filter_map(|c| c.get(1).map(|m| json!(m.as_str().trim())))
         .collect();
     if actions.len() != 1 {
         let error = format!("Expected exactly 1 action, found {}.", actions.len());
@@ -128,7 +130,10 @@ pub fn parse_regex_actions(
             }),
         ));
     }
-    Ok(actions)
+    Ok(actions
+        .into_iter()
+        .map(|command| json!({"command": command}))
+        .collect())
 }
 
 fn observation_vars(output: &CommandOutput, template_vars: &Map) -> Map {
@@ -287,7 +292,7 @@ pub fn parse_response_actions(
             )?;
             return Err(MiniError::new(
                 ErrorKind::Format,
-                json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}],"extra":{"interrupt_type":"FormatError","has_tool_calls":true}}),
+                json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}],"extra":{"interrupt_type":"FormatError"}}),
             ));
         }
         actions.push(json!({"command":args["command"],"tool_call_id":call.get("call_id").or_else(||call.get("id"))}));

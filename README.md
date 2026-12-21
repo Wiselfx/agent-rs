@@ -11,7 +11,6 @@ else.
 - Multi-provider models over native HTTP: Anthropic Messages, OpenAI-compatible
   endpoints, OpenRouter, Portkey, and Requesty (`src/models/`)
 - The local bash environment (`src/environments/local.rs`)
-- The interactive CLI (`mini`) and its session/config plumbing
 
 Removed: the Docker, Singularity, Bubblewrap, Contree and SWE-ReX
 environments, the SWE-bench and ProgramBench runners, the inspector and
@@ -21,7 +20,6 @@ config-utility binaries, and the roulette model.
 
 ```bash
 cargo build
-./target/debug/mini -t "Explain what this repository does"
 ```
 
 ## Test
@@ -30,7 +28,6 @@ cargo build
 cargo test --tests
 ```
 
-Config files live in `config/` (`default.yaml`, `mini.yaml`,
-`mini_textbased.yaml`), merged left to right with `-c`.
+Config files live in `config/` (`default.yaml`, `mini.yaml`, `mini_textbased.yaml`).
 
 Licensed under MIT, see `LICENSE.md`.

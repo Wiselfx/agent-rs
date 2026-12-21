@@ -31,7 +31,6 @@ pub fn get_config_path(spec: &str) -> Result<PathBuf> {
     }
     candidates.push(builtin_config_dir().join(&path));
     candidates.push(builtin_config_dir().join("extra").join(&path));
-    candidates.push(builtin_config_dir().join("benchmarks").join(&path));
     let display = candidates
         .iter()
         .map(|p| p.display().to_string())
@@ -78,7 +77,7 @@ pub fn get_config_from_spec(spec: &str) -> Result<Value> {
     if name.extension().and_then(|s| s.to_str()) != Some("yaml") {
         name.set_extension("yaml");
     }
-    for prefix in ["", "extra/", "benchmarks/"] {
+    for prefix in ["", "extra/"] {
         let embedded = format!("{prefix}{}", name.to_string_lossy().replace('\\', "/"));
         if let Some(text) = CONFIG_DIR
             .get_file(&embedded)

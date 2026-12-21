@@ -1,8 +1,10 @@
 /target/
+/tui-preview/target/
 Cargo.lock.bak
 *.log
 .env
 .venv/
+.vibe/
 .DS_Store
 preds.json
 exit_statuses*.yaml

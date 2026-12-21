@@ -1,5 +1,6 @@
 pub mod actions;
 mod deterministic;
+pub mod discovery;
 mod native;
 mod registry;
 pub mod stats;
@@ -12,14 +13,20 @@ pub use actions::{
     set_cache_control,
 };
 pub use deterministic::{DeterministicModel, DeterministicStyle};
+pub use discovery::{
+    ApiFormat, AuthStyle, DiscoveredModel, LoginKind, LoginRequest, fetch_models, parse_models,
+};
 pub use native::{NativeModel, Provider, Style};
 
-use crate::{Json, Map, Result, environments::CommandOutput, error::value_error};
+use crate::{
+    Json, Map, Result, control::CancellationToken, environments::CommandOutput, error::value_error,
+};
 use serde_json::Value;
 use std::{any::Any, env};
 
 pub trait Model: Send {
     fn query(&mut self, messages: &[Json]) -> Result<Json>;
+    fn query_text(&mut self, messages: &[Json]) -> Result<Json>;
     fn format_message(&self, message: Json) -> Json;
     fn format_observation_messages(
         &self,
@@ -32,14 +39,9 @@ pub trait Model: Send {
     fn get_context_window(&self) -> Option<u64> {
         None
     }
-    fn get_thinking_levels(&self) -> Option<Vec<String>> {
-        None
-    }
-    fn apply_profile(&mut self, _name: &str) -> Result<String> {
-        Err(value_error("This model does not support profiles"))
-    }
     fn config(&self) -> &Map;
     fn config_mut(&mut self) -> &mut Map;
+    fn set_cancellation_token(&mut self, _token: CancellationToken) {}
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -64,9 +66,7 @@ pub fn get_model_name(input: Option<&str>, config: &Map) -> Result<String> {
             return Ok(name);
         }
     }
-    Err(value_error(
-        "No default model set. Please run `mini` (it sets up on first run) to set one.",
-    ))
+    Err(value_error("No default model set."))
 }
 
 pub fn get_model(config: Map) -> Result<Box<dyn Model>> {
@@ -81,42 +81,63 @@ pub fn get_model_with_name(input: Option<&str>, config: &Map) -> Result<Box<dyn 
         .remove("model_class")
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
-    let class = spec.rsplit('.').next().unwrap_or("litellm");
-    if class.contains("DeterministicResponse") || spec == "deterministic_response_api_toolcall" {
-        return Ok(Box::new(DeterministicModel::new(
-            DeterministicStyle::Response,
-            config,
-        )));
-    }
-    if class.contains("DeterministicToolcall") || spec == "deterministic_toolcall" {
-        return Ok(Box::new(DeterministicModel::new(
-            DeterministicStyle::Toolcall,
-            config,
-        )));
-    }
-    if class.contains("Deterministic") || spec == "deterministic" {
-        return Ok(Box::new(DeterministicModel::new(
-            DeterministicStyle::Text,
-            config,
-        )));
-    }
-    let provider = if class.contains("OpenRouter") || spec == "openrouter" {
-        Provider::OpenRouter
-    } else if class.contains("Portkey") || spec == "portkey" {
-        Provider::Portkey
-    } else if class.contains("Requesty") || spec == "requesty" {
-        Provider::Requesty
-    } else if class.contains("Litellm") || spec == "litellm" || spec.is_empty() {
-        Provider::LiteLLM
-    } else {
-        return Err(value_error(format!("Unknown model class: {spec}")));
-    };
-    let style = if class.contains("Textbased") || spec.ends_with("_textbased") {
-        Style::Textbased
-    } else if class.contains("Response") || spec.ends_with("_response") {
-        Style::Response
-    } else {
-        Style::Toolcall
+    // Upstream `_MODEL_CLASS_MAPPING`: bare shortcuts plus the exact built-in
+    // full paths. Custom dotted import paths are a documented gap.
+    let (provider, style) = match spec.as_str() {
+        "" | "litellm" | "minisweagent.models.litellm_model.LitellmModel" => {
+            (Provider::LiteLLM, Style::Toolcall)
+        }
+        "litellm_textbased"
+        | "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel" => {
+            (Provider::LiteLLM, Style::Textbased)
+        }
+        "litellm_response" | "minisweagent.models.litellm_response_model.LitellmResponseModel" => {
+            (Provider::LiteLLM, Style::Response)
+        }
+        "openrouter" | "minisweagent.models.openrouter_model.OpenRouterModel" => {
+            (Provider::OpenRouter, Style::Toolcall)
+        }
+        "openrouter_textbased"
+        | "minisweagent.models.openrouter_textbased_model.OpenRouterTextbasedModel" => {
+            (Provider::OpenRouter, Style::Textbased)
+        }
+        "openrouter_response"
+        | "minisweagent.models.openrouter_response_model.OpenRouterResponseModel" => {
+            (Provider::OpenRouter, Style::Response)
+        }
+        "portkey" | "minisweagent.models.portkey_model.PortkeyModel" => {
+            (Provider::Portkey, Style::Toolcall)
+        }
+        "portkey_response"
+        | "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel" => {
+            (Provider::Portkey, Style::Response)
+        }
+        "requesty" | "minisweagent.models.requesty_model.RequestyModel" => {
+            (Provider::Requesty, Style::Toolcall)
+        }
+        "deterministic" | "minisweagent.models.test_models.DeterministicModel" => {
+            return Ok(Box::new(DeterministicModel::new(
+                DeterministicStyle::Text,
+                config,
+            )));
+        }
+        "minisweagent.models.test_models.DeterministicToolcallModel" => {
+            return Ok(Box::new(DeterministicModel::new(
+                DeterministicStyle::Toolcall,
+                config,
+            )));
+        }
+        "minisweagent.models.test_models.DeterministicResponseAPIToolcallModel" => {
+            return Ok(Box::new(DeterministicModel::new(
+                DeterministicStyle::Response,
+                config,
+            )));
+        }
+        _ => {
+            return Err(value_error(format!(
+                "Unknown model class: {spec} (available: litellm, litellm_textbased, litellm_response, openrouter, openrouter_textbased, openrouter_response, portkey, portkey_response, requesty, deterministic)"
+            )));
+        }
     };
     let type_name = NativeModel::type_name_for(provider, style);
     if provider == Provider::LiteLLM

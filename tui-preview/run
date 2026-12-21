@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+
+toolchain=/tmp/agent-rs-rust-toolchain
+linker=/tmp/agent-rs-linker
+
+if [ -d "$linker/minroot/usr/bin" ]; then
+    export PATH="$linker/minroot/usr/bin:$PATH"
+    export AR="${AR:-$linker/minroot/usr/bin/ar}"
+    export RANLIB="${RANLIB:-$linker/minroot/usr/bin/ranlib}"
+    export LD_LIBRARY_PATH="$linker/minroot/usr/lib64:$linker/minroot/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+    if [ ! -x "$toolchain/cargo/bin/cargo" ]; then
+        echo "Cargo not found. Install Rust 1.85+ or restore the temporary toolchain." >&2
+        exit 1
+    fi
+    export RUSTUP_HOME="$toolchain/rustup"
+    export CARGO_HOME="$toolchain/cargo"
+    export PATH="$CARGO_HOME/bin:$PATH"
+fi
+
+if ! command -v ar >/dev/null 2>&1; then
+    echo "The 'ar' archiver is required. Install binutils or set AR to its path." >&2
+    exit 1
+fi
+
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/agent-rs-tui-target}"
+
+if [ -x "$linker/cc" ]; then
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$linker/cc"
+    export CC="$linker/cc"
+fi
+
+exec cargo run -- "$@"

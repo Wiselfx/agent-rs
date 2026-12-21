@@ -1,159 +1,141 @@
-use crate::{Json, content::get_content_string};
+use crate::{Json, content::without_extra};
+use serde_json::json;
 
-pub const OUTPUT_REMOVED: &str =
-    "[output removed at compaction, run the command again if you need it]";
+pub const N_PRESERVED_MESSAGES: usize = 2;
+pub const DEFAULT_PROMPT_TEMPLATE: &str = "Your context window is almost full, so the conversation so far will be replaced by a summary that you write now.\nWrite a detailed summary that allows you to continue working on the task without repeating any work that has already been done. It should be detailed enough to answer specific questions about what you did, what you found out, and why.\n\nOrganize your summary into these sections:\n\n1. Task: what you were asked to do, including all requirements and constraints.\n2. Approach: your overall plan and how you have gone about it so far.\n3. Key decisions: important choices you made, alternatives you considered, and why you rejected them.\n4. Files: every file you created, modified, or inspected (with full paths) and what changed in each.\n5. Code details: relevant functions, classes, variables, and commands, and what they do.\n6. Important outputs: command outputs, test results, and other observations you will need later.\n7. Errors: problems you ran into and how you resolved them (or that they are still unresolved).\n8. Current state and next steps: where you are now, what remains to be done, and what to do next.\n\nRespond with the summary only. Do not call any tools.";
+pub const DEFAULT_SUMMARY_TEMPLATE: &str = "[Context compaction] Your earlier work on this task was replaced by the summary below to free up context space. The task description above still applies, and the state of the environment (files, installed packages, etc.) is unchanged. Continue working on the task from where you left off.\n\n<summary>\n{{ summary }}\n</summary>";
 
-fn chars(text: &str) -> usize {
-    text.chars().count()
+pub fn is_assistant_message(message: &Json) -> bool {
+    message.get("role").and_then(Json::as_str) == Some("assistant")
+        || message.get("object").and_then(Json::as_str) == Some("response")
+}
+
+pub fn get_total_tokens(message: &Json) -> Option<u64> {
+    let response = if message.get("object").and_then(Json::as_str) == Some("response") {
+        message
+    } else {
+        message.pointer("/extra/response")?
+    };
+    let tokens = response.get("usage")?.get("total_tokens")?;
+    tokens.as_u64().or_else(|| {
+        tokens
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value as u64)
+    })
+}
+
+fn push_python_string(output: &mut String, text: &str) {
+    output.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\u{08}' => output.push_str("\\b"),
+            '\u{09}' => output.push_str("\\t"),
+            '\u{0a}' => output.push_str("\\n"),
+            '\u{0c}' => output.push_str("\\f"),
+            '\u{0d}' => output.push_str("\\r"),
+            c if c <= '\u{1f}' => output.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_ascii() => output.push(c),
+            c => {
+                let value = c as u32;
+                if value <= 0xffff {
+                    output.push_str(&format!("\\u{value:04x}"));
+                } else {
+                    let value = value - 0x10000;
+                    output.push_str(&format!(
+                        "\\u{:04x}\\u{:04x}",
+                        0xd800 + (value >> 10),
+                        0xdc00 + (value & 0x3ff)
+                    ));
+                }
+            }
+        }
+    }
+    output.push('"');
+}
+
+fn push_python_json(output: &mut String, value: &Json) {
+    match value {
+        Json::Null => output.push_str("null"),
+        Json::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
+        Json::Number(value) => output.push_str(&value.to_string()),
+        Json::String(value) => push_python_string(output, value),
+        Json::Array(values) => {
+            output.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                push_python_json(output, value);
+            }
+            output.push(']');
+        }
+        Json::Object(values) => {
+            output.push('{');
+            for (index, (key, value)) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                push_python_string(output, key);
+                output.push_str(": ");
+                push_python_json(output, value);
+            }
+            output.push('}');
+        }
+    }
+}
+
+pub fn estimate_message_tokens(message: &Json) -> usize {
+    let payload = if message.get("object").and_then(Json::as_str) == Some("response") {
+        message.get("output").cloned().unwrap_or_else(|| json!([]))
+    } else {
+        without_extra(message)
+    };
+    let payload = if payload.is_object() {
+        without_extra(&payload)
+    } else {
+        payload
+    };
+    let mut serialized = String::new();
+    push_python_json(&mut serialized, &payload);
+    serialized.len() / 4
 }
 
 pub fn estimate_tokens(messages: &[Json]) -> usize {
-    messages
-        .iter()
-        .map(|m| chars(&get_content_string(m)) / 4 + 4)
-        .sum()
+    messages.iter().map(estimate_message_tokens).sum()
 }
 
-pub fn context_tokens(messages: &[Json]) -> usize {
-    for i in (0..messages.len()).rev() {
-        if let Some(usage) = messages[i]
-            .pointer("/extra/usage")
-            .filter(|v| v.is_object())
-        {
-            let prompt = usage
-                .get("prompt_tokens")
-                .and_then(Json::as_u64)
-                .unwrap_or(0) as usize;
-            let completion = usage
-                .get("completion_tokens")
-                .and_then(Json::as_u64)
-                .unwrap_or(0) as usize;
-            return prompt + completion + estimate_tokens(&messages[i + 1..]);
+pub fn context_tokens(messages: &[Json]) -> Option<usize> {
+    for index in (0..messages.len()).rev() {
+        if is_assistant_message(&messages[index]) {
+            let tokens = get_total_tokens(&messages[index])? as usize;
+            return Some(tokens + estimate_tokens(&messages[index + 1..]));
         }
     }
-    estimate_tokens(messages)
+    None
 }
 
-pub fn is_output(message: &Json) -> bool {
-    message.get("role").and_then(Json::as_str) == Some("tool")
-        || message.get("type").and_then(Json::as_str) == Some("function_call_output")
-        || message.pointer("/extra/returncode").is_some()
-}
-
-pub fn is_human(message: &Json) -> bool {
-    message.get("role").and_then(Json::as_str) == Some("user")
-        && !is_output(message)
-        && !matches!(
-            message
-                .pointer("/extra/interrupt_type")
-                .and_then(Json::as_str),
-            Some("FormatError" | "Compaction")
-        )
-}
-
-pub fn strip_output(message: &Json) -> Json {
-    let mut copy = message.clone();
-    if let Some(extra) = copy.get_mut("extra").and_then(Json::as_object_mut) {
-        extra.remove("usage");
-        extra.remove("raw_output");
-    }
-    if is_output(&copy) {
-        let key = if copy.get("type").and_then(Json::as_str) == Some("function_call_output") {
-            "output"
-        } else {
-            "content"
-        };
-        if let Some(object) = copy.as_object_mut() {
-            object.insert(key.into(), Json::String(OUTPUT_REMOVED.into()));
-        }
-    }
-    copy
-}
-
-fn units(messages: &[Json]) -> Vec<Vec<usize>> {
-    let mut result: Vec<Vec<usize>> = Vec::new();
-    for (i, message) in messages.iter().enumerate() {
-        if result.last().is_some() && is_output(message) && !is_human(message) {
-            result.last_mut().unwrap().push(i);
-        } else {
-            result.push(vec![i]);
-        }
-    }
-    result
-}
-
-pub struct Plan {
-    pub first: Vec<usize>,
-    pub gap1: Vec<usize>,
-    pub middle: Vec<usize>,
-    pub gap2: Vec<usize>,
-    pub last: Vec<usize>,
-    pub recent_start: usize,
-}
-
-pub fn plan(messages: &[Json], first: usize, middle: usize, last: usize, recent: f64) -> Plan {
-    let all_units = units(messages);
-    let units = &all_units[2..];
-    let n = units.len();
-    let mut kept = vec![0usize];
-    let mut full = vec![0usize];
-    for unit in units {
-        kept.push(
-            kept.last().unwrap()
-                + estimate_tokens(
-                    &unit
-                        .iter()
-                        .map(|&i| strip_output(&messages[i]))
-                        .collect::<Vec<_>>(),
-                ),
-        );
-        full.push(
-            full.last().unwrap()
-                + estimate_tokens(
-                    &unit
-                        .iter()
-                        .map(|&i| messages[i].clone())
-                        .collect::<Vec<_>>(),
-                ),
-        );
-    }
-    let n_first = (0..n).find(|&k| kept[k + 1] > first).unwrap_or(n);
-    let n_last_raw = (1..n)
-        .find(|&k| kept[n] - kept[n - k - 1] > last)
-        .unwrap_or(n)
-        .max(1);
-    let n_last = n_last_raw.min(n.saturating_sub(n_first));
-    let gap: Vec<usize> = (n_first..n - n_last).collect();
-    let center = (kept[n_first] + kept[n - n_last]) as f64 / 2.0;
-    let mid: Vec<usize> = gap
-        .iter()
-        .copied()
-        .filter(|&k| ((kept[k] + kept[k + 1]) as f64 / 2.0 - center).abs() <= middle as f64 / 2.0)
+pub fn find_truncation_start(
+    messages: &[Json],
+    start: usize,
+    budget_tokens: usize,
+) -> Option<usize> {
+    let start = start.max(N_PRESERVED_MESSAGES);
+    let candidates: Vec<usize> = (start..messages.len())
+        .filter(|&index| is_assistant_message(&messages[index]))
         .collect();
-    let recent_unit = (0..n)
-        .find(|&k| full[k] as f64 >= (1.0 - recent) * full[n] as f64)
-        .unwrap_or(n.saturating_sub(1));
-    let pick = |ks: &[usize]| {
-        ks.iter()
-            .flat_map(|&k| units[k].clone())
-            .collect::<Vec<_>>()
-    };
-    Plan {
-        first: pick(&(0..n_first).collect::<Vec<_>>()),
-        gap1: pick(
-            &gap.iter()
-                .copied()
-                .filter(|&k| mid.is_empty() || k < mid[0])
-                .collect::<Vec<_>>(),
-        ),
-        middle: pick(&mid),
-        gap2: pick(
-            &gap.iter()
-                .copied()
-                .filter(|&k| !mid.is_empty() && k > mid[mid.len() - 1])
-                .collect::<Vec<_>>(),
-        ),
-        last: pick(&(n - n_last..n).collect::<Vec<_>>()),
-        recent_start: units[recent_unit][0],
+    let mut cut = *candidates.last()?;
+    let mut kept_tokens = estimate_tokens(&messages[cut..]);
+    for index in (0..candidates.len() - 1).rev() {
+        let previous = candidates[index];
+        let current = candidates[index + 1];
+        kept_tokens += estimate_tokens(&messages[previous..current]);
+        if kept_tokens > budget_tokens {
+            break;
+        }
+        cut = previous;
     }
+    (cut > start).then_some(cut)
 }
