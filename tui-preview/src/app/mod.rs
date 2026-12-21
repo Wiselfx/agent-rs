@@ -23,7 +23,6 @@ mod interaction;
 mod login;
 mod session;
 mod thinking;
-mod weather;
 
 pub use crate::args::Mode;
 use agent::{message_reasoning, redact_secret, run_agent};
@@ -32,15 +31,12 @@ use input::{Edit, edit_input, insert_login_text};
 pub use interaction::{ApprovalState, InteractionResponse};
 pub use login::{CustomField, CustomKind, LoginState, ModelPicker};
 pub use thinking::Thinking;
-use weather::fetch_new_york_weather;
-pub use weather::{WeatherReport, WeatherState};
 
-pub const COMMANDS: [(&str, &str); 9] = [
+pub const COMMANDS: [(&str, &str); 8] = [
     ("/help", "show controls"),
     ("/exit", "quit when the agent is idle"),
     ("/login", "add or replace the saved provider"),
     ("/logout", "remove the saved provider"),
-    ("/weather", "show New York weather"),
     ("/thinking", "select thinking effort"),
     ("/y", "yolo mode: execute LM commands"),
     ("/c", "confirm mode: approve LM commands"),
@@ -111,7 +107,6 @@ pub enum AgentEvent {
     Submission {
         response: Sender<InteractionResponse>,
     },
-    WeatherFetched(Result<WeatherReport, String>),
 }
 
 pub struct App {
@@ -131,8 +126,6 @@ pub struct App {
     pub cache_write_tokens: u64,
     pub notice: Option<Notice>,
     pub modal: Option<Modal>,
-    pub weather: WeatherState,
-    pub weather_refreshing: bool,
     pub scroll: u16,
     pub follow: bool,
     pub quit: bool,
@@ -154,7 +147,6 @@ pub struct App {
 impl App {
     pub fn new(options: RunOptions) -> Self {
         let (sender, receiver) = mpsc::channel();
-        spawn_weather_fetch(sender.clone());
         let mut model = options
             .model_name
             .clone()
@@ -164,7 +156,7 @@ impl App {
         let mut login_session = None;
         let mut notice = Notice {
             tone: Tone::Dim,
-            text: "Weather in New York above · Enter a task · /help for controls".into(),
+            text: "Enter a task · /help for controls".into(),
         };
         match session::load() {
             Ok(Some(saved)) => {
@@ -213,8 +205,6 @@ impl App {
             cache_write_tokens: 0,
             notice: Some(notice),
             modal: None,
-            weather: WeatherState::Loading,
-            weather_refreshing: false,
             scroll: 0,
             follow: true,
             quit: false,
@@ -463,37 +453,7 @@ impl App {
                     response,
                 }));
             }
-            AgentEvent::WeatherFetched(result) => {
-                self.weather_refreshing = false;
-                match result {
-                    Ok(report) => self.weather = WeatherState::Ready(report),
-                    Err(error) => match &self.weather {
-                        // Keep showing the last good conditions if a
-                        // background refresh failed.
-                        WeatherState::Ready(_) => {
-                            self.notify(Tone::Warning, "Could not refresh New York weather.")
-                        }
-                        _ => self.weather = WeatherState::Unavailable(error),
-                    },
-                }
-            }
         }
-    }
-
-    /// (Re)fetch live New York weather in the background. Returns true if
-    /// a fetch was started. While a refresh is running the previously
-    /// loaded conditions stay on screen.
-    pub fn refresh_weather(&mut self) -> bool {
-        if matches!(self.weather, WeatherState::Loading) || self.weather_refreshing {
-            return false;
-        }
-        if matches!(self.weather, WeatherState::Ready(_)) {
-            self.weather_refreshing = true;
-        } else {
-            self.weather = WeatherState::Loading;
-        }
-        spawn_weather_fetch(self.sender.clone());
-        true
     }
 
     fn submit(&mut self) {
@@ -608,13 +568,6 @@ impl App {
                     self.notify(Tone::Success, format!("Switched to {} mode.", mode.label()));
                 }
             }
-            "/weather" => {
-                if self.refresh_weather() {
-                    self.notify(Tone::Dim, "Loading New York weather…");
-                } else {
-                    self.notify(Tone::Dim, "New York weather is already loading…");
-                }
-            }
             "/exit" => {
                 if self.running {
                     self.notify(
@@ -627,7 +580,7 @@ impl App {
             }
             _ => self.notify(
                 Tone::Error,
-                "Unknown command. Available: /help, /exit, /login, /logout, /weather, /thinking, /y, /c, /u",
+                "Unknown command. Available: /help, /exit, /login, /logout, /thinking, /y, /c, /u",
             ),
         }
     }
@@ -851,10 +804,4 @@ impl App {
             text: text.into(),
         });
     }
-}
-
-fn spawn_weather_fetch(sender: Sender<AgentEvent>) {
-    let _ = thread::spawn(move || {
-        let _ = sender.send(AgentEvent::WeatherFetched(fetch_new_york_weather()));
-    });
 }

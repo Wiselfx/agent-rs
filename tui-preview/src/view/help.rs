@@ -24,7 +24,6 @@ pub(super) fn draw_help(frame: &mut Frame, _app: &App, area: Rect) {
         help_line("/y", "yolo mode: execute LM commands"),
         help_line("/c", "confirm mode: approve LM commands"),
         help_line("/u", "human mode: execute your commands"),
-        help_line("/weather", "refresh New York weather (shown on screen)"),
         help_line("/exit", "quit when the agent is idle"),
         Line::default(),
         help_line("Enter", "submit a task"),

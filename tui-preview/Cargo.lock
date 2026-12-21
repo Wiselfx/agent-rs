@@ -1745,7 +1745,6 @@ dependencies = [
  "mini-swe-agent",
  "ratatui",
  "regex",
- "reqwest",
  "serde_json",
  "uuid",
 ]

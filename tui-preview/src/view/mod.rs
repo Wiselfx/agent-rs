@@ -13,7 +13,6 @@ mod interaction;
 mod login;
 mod thinking;
 mod transcript;
-mod weather;
 
 const BG: Color = Color::Rgb(0, 0, 0);
 const PANEL: Color = Color::Rgb(18, 18, 22);
@@ -32,12 +31,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composer_max_rows = composer::max_input_rows(area.height);
     let composer_height = composer::height(app, area.width, composer_max_rows);
     let notice_height = if app.notice.is_some() { 1 } else { 0 };
-    let weather_height = weather::weather_rows(area.height);
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
-            Constraint::Length(weather_height),
             Constraint::Min(1),
             Constraint::Length(notice_height),
             Constraint::Length(composer_height),
@@ -46,11 +43,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .split(area);
 
     draw_header(frame, app, rows[0]);
-    weather::draw_weather(frame, app, rows[1]);
-    transcript::draw_transcript(frame, app, rows[2]);
-    draw_notice(frame, app, rows[3]);
-    composer::draw(frame, app, rows[4], composer_max_rows);
-    draw_footer(frame, app, rows[5]);
+    transcript::draw_transcript(frame, app, rows[1]);
+    draw_notice(frame, app, rows[2]);
+    composer::draw(frame, app, rows[3], composer_max_rows);
+    draw_footer(frame, app, rows[4]);
     if let Some(modal) = &app.modal {
         draw_modal(frame, app, modal, area);
     }
@@ -115,7 +111,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         0.0
     };
     let footer = format!(
-        "{} · ctx {} · cache {:.0}% · /weather · /help",
+        "{} · ctx {} · cache {:.0}% · /help",
         app.model, context, cache_hit
     );
     frame.render_widget(
