@@ -35,4 +35,11 @@ if [ -x "$linker/cc" ]; then
     export CC="$linker/cc"
 fi
 
-exec cargo run -- "$@"
+mkdir -p "$CARGO_TARGET_DIR"
+build_log="$CARGO_TARGET_DIR/tui-preview-build.log"
+if ! cargo build --quiet >"$build_log" 2>&1; then
+    cat "$build_log" >&2
+    exit 1
+fi
+
+exec "$CARGO_TARGET_DIR/debug/tui-preview" "$@"

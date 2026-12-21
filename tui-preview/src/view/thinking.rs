@@ -9,9 +9,9 @@ use ratatui::{
 };
 
 pub(super) fn draw_thinking(frame: &mut Frame, app: &App, selected: usize, area: Rect) {
-    let area = centered(area, 64, 52);
+    let area = centered(area, 64, 72);
     frame.render_widget(Clear, area);
-    let block = panel(" Thinking ").border_style(Style::default().fg(ACCENT));
+    let block = panel(" Thinking level ").border_style(Style::default().fg(ACCENT));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = vec![

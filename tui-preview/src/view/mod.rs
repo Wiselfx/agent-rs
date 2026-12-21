@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
 
 mod composer;
@@ -22,8 +22,16 @@ const TEXT: Color = Color::Rgb(235, 235, 235);
 const DIM: Color = Color::Rgb(128, 128, 128);
 const ACCENT: Color = Color::Rgb(190, 190, 190);
 const GREEN: Color = Color::Rgb(144, 214, 144);
+const YELLOW: Color = Color::Rgb(224, 190, 110);
 const RED: Color = Color::Rgb(232, 130, 130);
 const CYAN: Color = Color::Rgb(130, 190, 232);
+
+fn retained_lines(app: &App) -> Vec<Line<'static>> {
+    app.entries
+        .iter()
+        .flat_map(|entry| transcript::entry_lines(app, entry))
+        .collect()
+}
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -31,25 +39,63 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composer_max_rows = composer::max_input_rows(area.height);
     let composer_height = composer::height(app, area.width, composer_max_rows);
     let notice_height = if app.notice.is_some() { 1 } else { 0 };
+    let interaction_height = match &app.modal {
+        Some(Modal::Approval(state)) => interaction::height(state, area.width, false),
+        Some(Modal::Submission(state)) => interaction::height(state, area.width, true),
+        _ => 0,
+    };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(notice_height),
+            Constraint::Length(interaction_height),
             Constraint::Length(composer_height),
             Constraint::Length(1),
         ])
         .split(area);
 
     draw_header(frame, app, rows[0]);
-    transcript::draw_transcript(frame, app, rows[1]);
+    draw_transcript(frame, app, rows[1]);
     draw_notice(frame, app, rows[2]);
-    composer::draw(frame, app, rows[3], composer_max_rows);
-    draw_footer(frame, app, rows[4]);
-    if let Some(modal) = &app.modal {
-        draw_modal(frame, app, modal, area);
+    match &app.modal {
+        Some(Modal::Approval(state)) => interaction::draw_approval(frame, state, rows[3]),
+        Some(Modal::Submission(state)) => interaction::draw_submission(frame, state, rows[3]),
+        Some(modal) => draw_modal(frame, app, modal, area),
+        None => {}
     }
+    composer::draw(frame, app, rows[4], composer_max_rows);
+    draw_footer(frame, app, rows[5]);
+    if app.modal.is_none() {
+        frame.set_cursor_position(composer::cursor_position(app, rows[4], composer_max_rows));
+    }
+}
+
+fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.height == 0 {
+        return;
+    }
+    let lines = retained_lines(app);
+    let max_scroll = lines
+        .len()
+        .saturating_sub(area.height as usize)
+        .min(u16::MAX as usize) as u16;
+    if app.follow {
+        app.scroll = max_scroll;
+    } else {
+        app.scroll = app.scroll.min(max_scroll);
+        if app.scroll == max_scroll {
+            app.follow = true;
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(TEXT).bg(BG))
+            .wrap(Wrap { trim: false })
+            .scroll((app.scroll, 0)),
+        area,
+    );
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -60,20 +106,38 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         ),
         Span::styled(
             format!(
-                " · {} · thinking {} · step {} · {}",
-                app.mode.label(),
-                app.thinking.label(),
+                " · step {} · {} · {}",
                 app.step,
-                fmt_cost(app.cost)
+                fmt_cost(app.cost),
+                app.mode.label()
             ),
             Style::default().fg(DIM),
         ),
     ];
-    if app.running {
+    if app.is_thinking() {
         spans.push(Span::styled(
-            format!("  {}", SPINNER[app.spinner % SPINNER.len()]),
+            " · • Thinking",
+            Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" · {}", app.thinking.label()),
             Style::default().fg(DIM),
         ));
+        spans.push(Span::styled(
+            format!(" {}", SPINNER[app.spinner % SPINNER.len()]),
+            Style::default().fg(GREEN),
+        ));
+    } else {
+        spans.push(Span::styled(
+            format!(" · thinking {}", app.thinking.label()),
+            Style::default().fg(DIM),
+        ));
+        if app.running {
+            spans.push(Span::styled(
+                format!(" {}", SPINNER[app.spinner % SPINNER.len()]),
+                Style::default().fg(DIM),
+            ));
+        }
     }
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(BG)),
@@ -110,10 +174,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         0.0
     };
-    let footer = format!(
-        "{} · ctx {} · cache {:.0}% · /help",
-        app.model, context, cache_hit
-    );
+    let footer = format!("{} · ctx {} · cache {:.0}%", app.model, context, cache_hit);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(footer, Style::default().fg(DIM))))
             .style(Style::default().bg(BG)),
@@ -125,8 +186,7 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &Modal, area: Rect) {
     match modal {
         Modal::Help => help::draw_help(frame, app, area),
         Modal::Login(state) => login::draw_login(frame, app, state, area),
-        Modal::Approval(state) => interaction::draw_approval(frame, state, area),
-        Modal::Submission(state) => interaction::draw_submission(frame, state, area),
+        Modal::Approval(_) | Modal::Submission(_) => {}
         Modal::Thinking { selected } => thinking::draw_thinking(frame, app, *selected, area),
     }
 }
@@ -234,14 +294,14 @@ fn tone_color(tone: Tone) -> Color {
     match tone {
         Tone::Dim => DIM,
         Tone::Success => GREEN,
-        Tone::Warning => Color::Rgb(224, 190, 110),
+        Tone::Warning => YELLOW,
         Tone::Error => RED,
     }
 }
 
 fn fmt_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
-        format!("{:.1}m", tokens as f64 / 1_000_000.0)
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
     } else if tokens >= 1_000 {
         format!("{:.1}k", tokens as f64 / 1_000.0)
     } else {

@@ -337,6 +337,74 @@ fn default_submission_matches_upstream() {
 }
 
 #[test]
+fn rejections_keep_tool_response_pairing() {
+    let model = DeterministicModel::new(
+        DeterministicStyle::Toolcall,
+        Map::from_iter([
+            (
+                "outputs".into(),
+                json!([
+                    {"role":"assistant","content":null,"extra":{"actions":[{"command":"echo no","tool_call_id":"a"}]}},
+                    {"role":"assistant","content":null,"extra":{"actions":[{"command":"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT","tool_call_id":"b"}]}},
+                    {"role":"assistant","content":null,"extra":{"actions":[{"command":"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT","tool_call_id":"c"}]}}
+                ]),
+            ),
+            ("cost_per_call".into(), json!(0.0)),
+        ]),
+    );
+    let mut agent = DefaultAgent::new(
+        Box::new(model),
+        Box::new(LocalEnvironment::new(Map::new())),
+        Map::from_iter([
+            ("system_template".into(), json!("s")),
+            ("instance_template".into(), json!("{{task}}")),
+        ]),
+    )
+    .unwrap();
+    let mut reject_action = true;
+    agent.set_action_hook(move |_| {
+        if reject_action {
+            reject_action = false;
+            Err(mini_swe_agent::control::user_interruption("no", false))
+        } else {
+            Ok(())
+        }
+    });
+    let mut reject_submission = true;
+    agent.set_submit_hook(move || {
+        if reject_submission {
+            reject_submission = false;
+            Err(mini_swe_agent::control::user_interruption(
+                "keep going",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    });
+
+    let info = agent.run("task".into(), Map::new()).unwrap();
+    assert_eq!(info["exit_status"], json!("Submitted"));
+    let model = agent
+        .model
+        .as_any()
+        .downcast_ref::<DeterministicModel>()
+        .unwrap();
+    for (query_index, call_id) in [(1, "a"), (2, "b")] {
+        let observation = model.query_inputs[query_index]
+            .iter()
+            .find(|message| {
+                message["role"] == json!("tool") && message["tool_call_id"] == json!(call_id)
+            })
+            .expect("rejected tool call needs an observation before the next query");
+        assert_eq!(
+            observation["extra"]["exception_info"],
+            json!("action was not executed")
+        );
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn local_timeout_covers_pipe_drain_and_kills_grandchildren() {
     let mut env = LocalEnvironment::new(Map::new());

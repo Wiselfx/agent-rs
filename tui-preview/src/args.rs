@@ -77,7 +77,7 @@ Options:\n\
   -l, --cost-limit <usd>     Cost limit; 0 disables it\n\
   -o, --output <path>        Trajectory output path\n\
       --exit-immediately     Do not prompt before accepting submission\n\n\
-In-TUI commands: /c confirm, /y yolo, /u human, /thinking, /login, /logout, /help, /exit";
+In-TUI commands: /c confirm, /y yolo, /u human, /v detail, /thinking, /login, /logout, /help, /exit";
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<ParseOutcome, String> {
     let mut options = RunOptions::default();

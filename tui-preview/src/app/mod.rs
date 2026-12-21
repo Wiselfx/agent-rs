@@ -15,6 +15,7 @@ use std::{
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 mod agent;
@@ -32,7 +33,7 @@ pub use interaction::{ApprovalState, InteractionResponse};
 pub use login::{CustomField, CustomKind, LoginState, ModelPicker};
 pub use thinking::Thinking;
 
-pub const COMMANDS: [(&str, &str); 8] = [
+pub const COMMANDS: [(&str, &str); 9] = [
     ("/help", "show controls"),
     ("/exit", "quit when the agent is idle"),
     ("/login", "add or replace the saved provider"),
@@ -41,6 +42,7 @@ pub const COMMANDS: [(&str, &str); 8] = [
     ("/y", "yolo mode: execute LM commands"),
     ("/c", "confirm mode: approve LM commands"),
     ("/u", "human mode: execute your commands"),
+    ("/v", "toggle full detail"),
 ];
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -88,6 +90,7 @@ pub enum AgentEvent {
         model: String,
         mode: Mode,
     },
+    Thinking,
     Messages {
         messages: Vec<Json>,
         stats: AgentStats,
@@ -113,18 +116,21 @@ pub struct App {
     pub composer: Input,
     pub entries: Vec<Entry>,
     pub running: bool,
+    model_thinking: bool,
     pub spinner: usize,
     pub step: u64,
     pub cost: f64,
     pub model: String,
     pub mode: Mode,
     pub thinking: Thinking,
+    pub verbose: bool,
     pub context_tokens: u64,
     pub context_window: u64,
     pub prompt_tokens: u64,
     pub cached_tokens: u64,
     pub cache_write_tokens: u64,
     pub notice: Option<Notice>,
+    notice_at: Option<Instant>,
     pub modal: Option<Modal>,
     pub scroll: u16,
     pub follow: bool,
@@ -192,18 +198,21 @@ impl App {
             composer: Input::default(),
             entries: Vec::new(),
             running: false,
+            model_thinking: false,
             spinner: 0,
             step: 0,
             cost: 0.0,
             model,
             mode: options.mode,
             thinking,
+            verbose: false,
             context_tokens: 0,
             context_window: 0,
             prompt_tokens: 0,
             cached_tokens: 0,
             cache_write_tokens: 0,
             notice: Some(notice),
+            notice_at: Some(Instant::now()),
             modal: None,
             scroll: 0,
             follow: true,
@@ -255,6 +264,22 @@ impl App {
             .collect()
     }
 
+    pub fn is_thinking(&self) -> bool {
+        self.running
+            && self.model_thinking
+            && self.pending_human.is_none()
+            && !matches!(&self.modal, Some(Modal::Approval(_) | Modal::Submission(_)))
+    }
+
+    pub fn scroll_by(&mut self, amount: i16) {
+        self.follow = false;
+        if amount < 0 {
+            self.scroll = self.scroll.saturating_sub(amount.unsigned_abs());
+        } else {
+            self.scroll = self.scroll.saturating_add(amount.unsigned_abs());
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -267,6 +292,17 @@ impl App {
         {
             self.interrupt();
             return;
+        }
+        match key.code {
+            KeyCode::PageUp => {
+                self.scroll_by(-10);
+                return;
+            }
+            KeyCode::PageDown => {
+                self.scroll_by(10);
+                return;
+            }
+            _ => {}
         }
         if self.modal.is_some() {
             self.handle_modal(key);
@@ -281,16 +317,6 @@ impl App {
                 self.modal = Some(Modal::Thinking {
                     selected: self.thinking.index(),
                 });
-                return;
-            }
-            KeyCode::PageUp => {
-                self.follow = false;
-                self.scroll = self.scroll.saturating_sub(10);
-                return;
-            }
-            KeyCode::PageDown => {
-                self.follow = false;
-                self.scroll = self.scroll.saturating_add(10);
                 return;
             }
             _ => {}
@@ -366,6 +392,13 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        if self
+            .notice_at
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(4))
+        {
+            self.notice = None;
+            self.notice_at = None;
+        }
         self.spinner = self.spinner.wrapping_add(1);
         loop {
             match self.receiver.try_recv() {
@@ -390,7 +423,11 @@ impl App {
                 }
                 self.set_mode(mode);
             }
+            AgentEvent::Thinking => {
+                self.model_thinking = true;
+            }
             AgentEvent::Messages { messages, stats } => {
+                self.model_thinking = false;
                 self.step = stats.step;
                 self.cost = stats.cost;
                 self.context_tokens = stats.context_tokens;
@@ -408,6 +445,7 @@ impl App {
             }
             AgentEvent::Finished(result) => {
                 self.running = false;
+                self.model_thinking = false;
                 self.pending_human = None;
                 self.cancellation = None;
                 if matches!(&self.modal, Some(Modal::Approval(_) | Modal::Submission(_))) {
@@ -496,6 +534,7 @@ impl App {
         self.cached_tokens = 0;
         self.cache_write_tokens = 0;
         self.skip_initial = true;
+        self.model_thinking = false;
         self.running = true;
         self.notify(
             Tone::Dim,
@@ -568,6 +607,17 @@ impl App {
                     self.notify(Tone::Success, format!("Switched to {} mode.", mode.label()));
                 }
             }
+            "/v" => {
+                self.verbose = !self.verbose;
+                self.notify(
+                    Tone::Success,
+                    if self.verbose {
+                        "Showing full tool calls, results, and thinking."
+                    } else {
+                        "Squashing tool calls, results, and thinking."
+                    },
+                );
+            }
             "/exit" => {
                 if self.running {
                     self.notify(
@@ -580,7 +630,7 @@ impl App {
             }
             _ => self.notify(
                 Tone::Error,
-                "Unknown command. Available: /help, /exit, /login, /logout, /thinking, /y, /c, /u",
+                "Unknown command. Available: /help, /exit, /login, /logout, /v, /thinking, /y, /c, /u",
             ),
         }
     }
@@ -742,7 +792,7 @@ impl App {
         let content = get_content_string(&message);
         let is_response = message.get("object").and_then(Value::as_str) == Some("response");
         if role == "assistant" || is_response {
-            let actions = message
+            let actions: Vec<String> = message
                 .pointer("/extra/actions")
                 .and_then(Value::as_array)
                 .map(|actions| {
@@ -795,10 +845,10 @@ impl App {
 
     fn push(&mut self, entry: Entry) {
         self.entries.push(entry);
-        self.follow = true;
     }
 
     fn notify(&mut self, tone: Tone, text: impl Into<String>) {
+        self.notice_at = Some(Instant::now());
         self.notice = Some(Notice {
             tone,
             text: text.into(),

@@ -536,8 +536,17 @@ impl DefaultAgent {
         if self.cancelled() {
             return Err(cancellation_error());
         }
-        if let Some(hook) = self.action_hook.as_mut() {
-            hook(&actions)?;
+        let hook_error = match self.action_hook.as_mut() {
+            Some(hook) => hook(&actions).err(),
+            None => None,
+        };
+        if let Some(error) = hook_error {
+            // Tool-call providers require an observation even when execution is rejected.
+            let observations =
+                self.model
+                    .format_observation_messages(message, &[], &self.get_template_vars())?;
+            self.add_messages(observations);
+            return Err(error);
         }
         let mut outputs = Vec::new();
         for action in &actions {
@@ -546,7 +555,17 @@ impl DefaultAgent {
             }
             match self.env.execute(action, "", None) {
                 Ok(output) => outputs.push(output),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if self.action_hook.is_some() || self.submit_hook.is_some() {
+                        let observations = self.model.format_observation_messages(
+                            message,
+                            &outputs,
+                            &self.get_template_vars(),
+                        )?;
+                        self.add_messages(observations);
+                    }
+                    return Err(error);
+                }
             }
         }
         if self.cancelled() {

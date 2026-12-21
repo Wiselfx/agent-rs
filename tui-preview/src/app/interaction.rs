@@ -42,6 +42,9 @@ pub fn install_hooks(
         if query_cancellation.is_cancelled() {
             return Err(cancellation_error());
         }
+        query_sender
+            .send(AgentEvent::Thinking)
+            .map_err(|_| MiniError::other("TUI interaction channel closed"))?;
         if current_mode(&query_mode) != Mode::Human {
             return Ok(None);
         }

@@ -2,7 +2,7 @@ use super::{BG, DIM, SELECTED, TEXT};
 use crate::app::{App, Input};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::Paragraph,
@@ -11,6 +11,8 @@ use ratatui::{
 struct ComposerLayout {
     lines: Vec<Line<'static>>,
     visible_rows: usize,
+    cursor_row: usize,
+    cursor_column: u16,
     scroll: u16,
 }
 
@@ -63,8 +65,21 @@ pub(super) fn draw(frame: &mut Frame, app: &App, area: Rect, max_rows: usize) {
     }
 }
 
+pub(super) fn cursor_position(app: &App, area: Rect, max_rows: usize) -> Position {
+    let layout = layout(&app.composer, area.width, max_rows);
+    let row = layout.cursor_row.saturating_sub(usize::from(layout.scroll)) as u16;
+    Position {
+        x: area
+            .x
+            .saturating_add(layout.cursor_column.min(area.width.saturating_sub(1))),
+        y: area
+            .y
+            .saturating_add(row.min(area.height.saturating_sub(1))),
+    }
+}
+
 fn layout(input: &Input, width: u16, max_rows: usize) -> ComposerLayout {
-    let (lines, cursor_row) = visual_lines(input, width);
+    let (lines, cursor_row, cursor_column) = visual_lines(input, width);
     let total_rows = lines.len().max(1);
     let cursor_row = cursor_row.min(total_rows - 1);
     let visible_rows = total_rows.min(max_rows.max(1));
@@ -74,11 +89,13 @@ fn layout(input: &Input, width: u16, max_rows: usize) -> ComposerLayout {
     ComposerLayout {
         lines,
         visible_rows,
+        cursor_row,
+        cursor_column,
         scroll,
     }
 }
 
-fn visual_lines(input: &Input, width: u16) -> (Vec<Line<'static>>, usize) {
+fn visual_lines(input: &Input, width: u16) -> (Vec<Line<'static>>, usize, u16) {
     let width = usize::from(width.max(8));
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -92,9 +109,14 @@ fn visual_lines(input: &Input, width: u16) -> (Vec<Line<'static>>, usize) {
 
     let mut lines = Vec::new();
     let mut cursor_row = 0;
+    let mut cursor_column = 0;
     for (range_index, (start, end)) in ranges.into_iter().enumerate() {
         let mut line = prefix(if range_index == 0 { "│ " } else { "  " });
         let mut line_width = 2;
+        if input.cursor == start {
+            cursor_row = lines.len();
+            cursor_column = line_width as u16;
+        }
         for index in start..end {
             let character = input.chars[index];
             let character_width = char_width(character);
@@ -105,6 +127,7 @@ fn visual_lines(input: &Input, width: u16) -> (Vec<Line<'static>>, usize) {
             }
             if index == input.cursor {
                 cursor_row = lines.len();
+                cursor_column = line_width as u16;
             }
             line.spans.push(Span::styled(
                 character.to_string(),
@@ -122,12 +145,13 @@ fn visual_lines(input: &Input, width: u16) -> (Vec<Line<'static>>, usize) {
                 line = prefix("  ");
             }
             cursor_row = lines.len();
+            cursor_column = line_width as u16;
             line.spans
                 .push(Span::styled(" ", Style::default().fg(BG).bg(TEXT)));
         }
         lines.push(line);
     }
-    (lines, cursor_row)
+    (lines, cursor_row, cursor_column)
 }
 
 fn prefix(text: &str) -> Line<'static> {

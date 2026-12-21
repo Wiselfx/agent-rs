@@ -1,57 +1,47 @@
-use super::{BG, CYAN, DIM, RED, TEXT, heading_style};
-use crate::app::{App, Entry};
+use super::{CYAN, DIM, RED, TEXT, heading_style};
+use crate::app::{App, Entry, Mode};
 use ratatui::{
-    Frame,
-    layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
 };
 
-pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
-    let lines = transcript_lines(app);
-    let max_scroll = lines
-        .len()
-        .saturating_sub(area.height as usize)
-        .min(u16::MAX as usize) as u16;
-    if app.follow {
-        app.scroll = max_scroll;
-    } else {
-        app.scroll = app.scroll.min(max_scroll);
-        if app.scroll == max_scroll {
-            app.follow = true;
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(Style::default().fg(TEXT).bg(BG))
-            .wrap(Wrap { trim: false })
-            .scroll((app.scroll, 0)),
-        area,
-    );
-}
-
-fn transcript_lines(app: &App) -> Vec<Line<'static>> {
+pub(super) fn entry_lines(app: &App, entry: &Entry) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    for entry in &app.entries {
-        match entry {
-            Entry::User(text) => {
+    match entry {
+        Entry::User(text) => {
+            if app.verbose {
                 for line in text.lines() {
                     out.push(user_line(line));
                 }
-                out.push(Line::default());
+            } else if let Some(first) = first_line(text) {
+                out.push(user_line(first));
             }
-            Entry::System(text) => {
+            out.push(Line::default());
+        }
+        Entry::System(text) => {
+            if app.verbose {
                 out.push(Line::from(Span::styled("System:", heading_style())));
                 out.extend(text_lines(text, Style::default().fg(DIM)));
                 out.push(Line::default());
+            } else if let Some(first) = first_line(text) {
+                out.push(Line::from(Span::styled(
+                    first.to_owned(),
+                    Style::default().fg(DIM),
+                )));
             }
-            Entry::Assistant {
-                reasoning,
-                text,
-                actions,
-            } => {
-                if let Some(reasoning) = reasoning {
+        }
+        Entry::Assistant {
+            reasoning,
+            text,
+            actions,
+        } => {
+            if let Some(reasoning) = reasoning {
+                if app.verbose {
+                    out.extend(text_lines(
+                        reasoning,
+                        Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+                    ));
+                } else {
                     let count = reasoning
                         .lines()
                         .filter(|line| !line.trim().is_empty())
@@ -61,25 +51,52 @@ fn transcript_lines(app: &App) -> Vec<Line<'static>> {
                         Style::default().fg(DIM),
                     )));
                 }
-                if !text.trim().is_empty() {
-                    for line in text.lines() {
-                        out.push(indented_line(line, Style::default().fg(TEXT)));
-                    }
-                    out.push(Line::default());
+            }
+            if !text.trim().is_empty() {
+                for line in text.lines() {
+                    out.push(indented_line(line, Style::default().fg(TEXT)));
                 }
-                if !actions.is_empty() {
+                out.push(Line::default());
+            }
+            if !actions.is_empty() {
+                if app.verbose {
                     out.push(Line::from(Span::styled("Actions:", heading_style())));
                     for action in actions {
                         for line in action.lines() {
-                            out.push(Line::from(vec![
-                                Span::styled("  → ", Style::default().fg(CYAN)),
-                                Span::styled(line.to_owned(), Style::default().fg(CYAN)),
-                            ]));
+                            out.push(indented_line(line, Style::default().fg(CYAN)));
                         }
+                    }
+                } else if app.mode != Mode::Confirm {
+                    if actions.len() > 1 {
+                        out.push(Line::from(Span::styled(
+                            format!("  ● Ran {} commands", actions.len()),
+                            Style::default().fg(DIM),
+                        )));
+                    }
+                    for (index, action) in actions.iter().enumerate() {
+                        let mut command_lines =
+                            action.lines().filter(|line| !line.trim().is_empty());
+                        let first = command_lines.next().unwrap_or("").trim();
+                        let more = command_lines.count();
+                        let mark = match (actions.len(), index + 1 == actions.len()) {
+                            (1, _) => "●",
+                            (_, true) => "└",
+                            _ => "├",
+                        };
+                        let mut text = format!("  {mark} Ran {first}");
+                        if more > 0 {
+                            text.push_str(&format!(" … +{}", lines_word(more)));
+                        }
+                        out.push(Line::from(Span::styled(text, Style::default().fg(DIM))));
                     }
                 }
             }
-            Entry::Tool { code, output } => {
+        }
+        Entry::Tool { code, output } => {
+            if app.verbose {
+                out.push(Line::from(Span::styled("Tool:", heading_style())));
+                out.extend(text_lines(output, Style::default().fg(TEXT)));
+            } else {
                 let total = output
                     .lines()
                     .filter(|line| !line.trim().is_empty())
